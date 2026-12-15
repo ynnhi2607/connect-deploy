@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Daily logical backup of the production PostgreSQL database.
+# Custom-format dump (compressed, restorable selectively), verified with pg_restore --list,
+# written atomically, uploaded to Azure Blob with the VM's managed identity, pruned locally.
 
 set -Eeuo pipefail
 
@@ -24,7 +27,7 @@ chmod 700 "$backup_dir"
 umask 077
 
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-backup="$backup_dir/connectspace-$timestamp.sql.gz"
+backup="$backup_dir/connect-$timestamp.dump"
 temp="$backup.tmp"
 
 cleanup() {
@@ -38,14 +41,15 @@ compose=(
   -f compose.prod.yaml
 )
 
-"${compose[@]}" exec -T mysql sh -lc 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump --single-transaction --no-tablespaces --routines --triggers --set-gtid-purged=OFF -u"$MYSQL_USER" "$MYSQL_DATABASE"' \
-  | gzip -9 > "$temp"
-gzip -t "$temp"
-zgrep -q '^-- Dump completed on' "$temp"
+"${compose[@]}" exec -T postgres sh -c \
+  'exec pg_dump --format=custom --compress=9 --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$temp"
+test -s "$temp"
+# A truncated or corrupt archive fails to list its table of contents.
+"${compose[@]}" exec -T postgres pg_restore --list < "$temp" > /dev/null
 mv "$temp" "$backup"
 
 if [[ -n "$azure_backup_container_url" ]]; then
-  if ! command -v azcopy >/dev/null 2>&1; then
+  if ! command -v azcopy > /dev/null 2>&1; then
     echo "azcopy is required when AZURE_BACKUP_CONTAINER_URL is set" >&2
     exit 1
   fi
@@ -60,7 +64,7 @@ fi
 
 find "$backup_dir" \
   -type f \
-  -name 'connectspace-*.sql.gz' \
+  -name 'connect-*.dump' \
   -mtime "+$retention_days" \
   -print \
   -delete
