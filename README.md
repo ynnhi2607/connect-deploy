@@ -1,32 +1,28 @@
 # Connect Deploy
 
-Docker Compose configuration for running the Connect frontend, backend, and
-MySQL database together.
+Docker Compose configuration, production scripts and runbooks for Connect.
 
 ## Architecture
 
 ```text
-Browser
-  |
-  v
-Frontend / Nginx (127.0.0.1:3000)
-  |
-  | /api/*
-  v
-Backend / Spring Boot (backend:8080)
-  |
-  v
-MySQL (mysql:3306)
+Browser ──HTTPS──> host Nginx (TLS, :443) ──> frontend Nginx (127.0.0.1:3000)
+                                                 │  /api, /oauth2, /login/oauth2
+                                                 v
+                                       backend / Spring Boot (:8080)
+                                         │                    │
+                                         v                    v
+                                 PostgreSQL 18          Redis 8 (sessions)
 ```
 
-The frontend and backend share the `application` network. The backend and
-MySQL share the `database` network. The frontend cannot connect directly to
-MySQL.
+- `application` network: frontend ↔ backend. `database` network (internal in production):
+  backend ↔ PostgreSQL/Redis. The frontend cannot reach the databases.
+- Authentication uses server-side sessions in Redis and an HttpOnly cookie (backend ADR-0003).
+- Production runs on a single 1 GB Azure VM, so `compose.prod.yaml` sets hard memory limits
+  (postgres 256m, redis 64m, backend 512m, frontend 48m) and expects a swap file on the host.
 
-## Required Directory Layout
+## Local stack
 
-The local Compose file builds the sibling frontend and backend repositories,
-so the directories must have this layout:
+The local Compose file builds the sibling repositories, so the layout must be:
 
 ```text
 resumeproject/
@@ -35,551 +31,255 @@ resumeproject/
 `-- deploy/
 ```
 
-## Requirements
-
-- Docker Engine
-- Docker Compose v2
-- OpenSSL for generating local secrets
-
-Verify the installation:
-
-```bash
-docker version
-docker compose version
-```
-
-## Environment Setup
-
-Create the local environment file:
+Requirements: Docker Engine with Compose v2, OpenSSL.
 
 ```bash
 cp .env.example .env
-```
-
-Generate separate values for the MySQL user password, MySQL root password,
-and JWT signing secret:
-
-```bash
-openssl rand -base64 32
-openssl rand -base64 32
-openssl rand -base64 48
-```
-
-Put those values in `.env`. Never commit `.env`, passwords, or JWT tokens.
-Only `.env.example` belongs in Git.
-
-Validate the resolved Compose configuration without printing it:
-
-```bash
+# fill POSTGRES_PASSWORD and REDIS_PASSWORD, e.g. with: openssl rand -hex 24
 docker compose config --quiet
-```
-
-## Start The Stack
-
-Build the application images, start all services, and wait for their health
-checks:
-
-```bash
-docker compose up -d --build --wait --wait-timeout 180
-```
-
-Check their status:
-
-```bash
+docker compose up -d --build --wait --wait-timeout 240
 docker compose ps
 ```
 
-All three services should show `healthy`.
-
-| Service | Local address | Notes |
+| Service | Address | Notes |
 | --- | --- | --- |
-| Frontend | `http://localhost:3000` | Public entry point for local use |
-| Backend | `http://localhost:8080` | Exposed only on the local machine |
-| MySQL | `mysql:3306` | Available only inside the Docker network |
+| Frontend | `http://localhost:3000` | Entry point; proxies the API |
+| Backend | `http://localhost:8080` | Local machine only |
+| PostgreSQL | `127.0.0.1:5433` | For psql/IDE access |
+| Redis | internal only | |
 
-## Health Checks
-
-Frontend:
-
-```bash
-curl http://localhost:3000/health
-```
-
-Backend:
+Health and a smoke test through Nginx (CSRF token first, as the SPA does):
 
 ```bash
-curl http://localhost:8080/actuator/health
+curl -s http://localhost:3000/health
+curl -s http://localhost:8080/actuator/health
+
+jar="$(mktemp)"
+curl -s -c "$jar" http://localhost:3000/api/v1/auth/csrf > /dev/null
+token="$(awk '$6 == "XSRF-TOKEN" { print $7 }' "$jar")"
+curl -s -b "$jar" -c "$jar" -o /dev/null -w "HTTP %{http_code}\n" \
+  -H "Content-Type: application/json" -H "X-XSRF-TOKEN: $token" \
+  -d '{"email":"smoke@example.com","displayName":"Smoke","password":"smoke-test-1"}' \
+  http://localhost:3000/api/v1/auth/register
 ```
 
-Expected backend response:
-
-```json
-{"groups":["liveness","readiness"],"status":"UP"}
-```
-
-## Authentication Smoke Test
-
-Register through Nginx without printing the returned JWT:
+The first registration returns `HTTP 201` (`409` if the account exists). Useful commands:
 
 ```bash
-curl -sS \
-  -o /dev/null \
-  -w "HTTP %{http_code}\n" \
-  -X POST http://localhost:3000/api/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Docker Test","email":"docker@example.com","password":"Docker123!"}'
+docker compose logs -f backend                                   # follow one service
+docker compose up -d --build --wait --wait-timeout 240 backend   # rebuild after code changes
+docker compose down                                              # keep data
+docker compose down -v                                           # DELETE local data
 ```
 
-The first registration should return `HTTP 201`. Use another email if that
-account already exists.
+## Scripts
 
-Log in through Nginx:
+| Script | Purpose | Test |
+| --- | --- | --- |
+| `scripts/deploy-production.sh` | Run by the CD workflow on the VM | `scripts/test-deploy-production.sh` |
+| `scripts/backup-postgres.sh` | Daily verified dump to disk and Azure Blob | `scripts/test-backup-postgres.sh` |
+| `scripts/migrate-mysql-users.sh` | One-off copy of legacy MySQL users | `scripts/test-migrate-mysql-users.sh` (real MySQL + PostgreSQL containers) |
 
-```bash
-curl -sS \
-  -o /dev/null \
-  -w "HTTP %{http_code}\n" \
-  -X POST http://localhost:3000/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"email":"docker@example.com","password":"Docker123!"}'
-```
+CI runs all script tests and validates both Compose files.
 
-A successful login returns `HTTP 200`. This verifies:
+## Production
 
-```text
-Nginx -> Spring Boot -> MySQL
-```
-
-## Logs
-
-Follow all logs:
-
-```bash
-docker compose logs -f
-```
-
-Follow one service:
-
-```bash
-docker compose logs -f frontend
-docker compose logs -f backend
-docker compose logs -f mysql
-```
-
-Press `Ctrl+C` to stop following logs. This does not stop the containers.
-
-## Rebuild One Service
-
-After changing backend code:
-
-```bash
-docker compose up -d --build --wait --wait-timeout 180 backend
-```
-
-After changing frontend code or Nginx configuration:
-
-```bash
-docker compose up -d --build --wait --wait-timeout 180 frontend
-```
-
-## Stop And Remove Containers
-
-Stop services while keeping their containers:
-
-```bash
-docker compose stop
-```
-
-Remove containers and Compose networks while keeping MySQL data:
-
-```bash
-docker compose down
-```
-
-Start the same stack again:
-
-```bash
-docker compose up -d --wait --wait-timeout 180
-```
-
-The named volume `connect_mysql_data` preserves database data across
-`docker compose down` and subsequent startups.
-
-## Delete Local Database Data
-
-The following command permanently deletes the local MySQL volume and all data:
-
-```bash
-docker compose down -v
-```
-
-Use it only when intentionally resetting the local database.
-
-## Troubleshooting
-
-### Port Is Already Allocated
-
-Find the container using a port:
-
-```bash
-docker ps --filter publish=3000
-docker ps --filter publish=8080
-```
-
-Stop only the identified container, or change the host-side port in
-`compose.yaml`.
-
-### Container Is Unhealthy
-
-Inspect service logs and health-check output:
-
-```bash
-docker compose logs --tail 200 <service>
-docker inspect --format '{{json .State.Health}}' <container>
-```
-
-### Connection Reset Immediately After Startup
-
-`docker compose up -d` only starts container processes. Spring Boot can still
-be initializing. Use `--wait` and check `docker compose ps` before requests.
-
-### Docker Hub TLS Timeout
-
-Retry the image pull separately:
-
-```bash
-docker pull mysql:8.4
-```
-
-## Production Compose
-
-This `compose.yaml` is intended for local integration because it builds from
-`../be` and `../fe`. The standalone `compose.prod.yaml` pulls prebuilt images
-from GHCR and publishes the frontend Nginx port on the host interface
-configured by `HTTP_PORT`.
-
-Create the production environment file:
+`compose.prod.yaml` pulls prebuilt images from GHCR (`ghcr.io/ynnhi2607/connect-be`,
+`ghcr.io/ynnhi2607/connect-frontend`) and publishes only the frontend on `127.0.0.1:3000`.
 
 ```bash
 cp .env.prod.example .env.prod
+# replace every placeholder; generate secrets with: openssl rand -hex 24
+docker compose --env-file .env.prod -f compose.prod.yaml config --quiet
+docker compose --env-file .env.prod -f compose.prod.yaml up -d --wait --wait-timeout 240
 ```
 
-Replace every secret placeholder with a unique random value:
+For real releases set `BACKEND_TAG`/`FRONTEND_TAG` to version tags such as `v1.0.0`; never deploy
+the moving `develop` tag. Never run `down -v` in production.
+
+### Swap (1 GB VM)
+
+The memory limits leave little headroom. A swap file absorbs short peaks instead of the kernel
+OOM-killing a container:
 
 ```bash
-openssl rand -hex 24
-openssl rand -hex 24
-openssl rand -base64 48
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf
+sudo sysctl --system
 ```
 
-For a local production-like test, use `HTTP_PORT=3002`. On the production
-server, use `HTTP_PORT=127.0.0.1:3000` so only the host Nginx proxy can
-reach the frontend container.
+### Google sign-in
 
-Validate the configuration:
+In Google Cloud Console create an OAuth client (type *Web application*) with the redirect URI
+`https://connect-nanest.duckdns.org/login/oauth2/code/google`, then set `GOOGLE_CLIENT_ID` and
+`GOOGLE_CLIENT_SECRET` in `.env.prod` on the VM. Keep `SPRING_PROFILES_ACTIVE=prod,google`.
+While the consent screen is in *Testing* mode only listed test users can sign in.
+
+### HTTPS edge proxy
+
+The frontend container listens only on `127.0.0.1:3000`; host Nginx owns ports 80 and 443.
 
 ```bash
-docker compose \
-  --env-file .env.prod \
-  -f compose.prod.yaml \
-  config --quiet
-```
-
-Pull immutable application images:
-
-```bash
-docker compose \
-  --env-file .env.prod \
-  -f compose.prod.yaml \
-  pull
-```
-
-Start the production stack and wait for health checks:
-
-```bash
-docker compose \
-  --env-file .env.prod \
-  -f compose.prod.yaml \
-  up -d --wait --wait-timeout 180
-```
-
-Check status:
-
-```bash
-docker compose \
-  --env-file .env.prod \
-  -f compose.prod.yaml \
-  ps
-```
-
-Stop and remove production containers while preserving database data:
-
-```bash
-docker compose \
-  --env-file .env.prod \
-  -f compose.prod.yaml \
-  down
-```
-
-The production stack uses a separate `connect-prod_mysql_data` volume. Never
-run `down -v` unless the production database must be permanently deleted.
-
-For real releases, set `BACKEND_TAG` and `FRONTEND_TAG` to explicit version
-tags such as `v1.0.0`. Do not deploy the moving `develop` tag to production.
-
-The GHCR images are:
-
-```text
-ghcr.io/ynnhi2607/connect-be
-ghcr.io/ynnhi2607/connect-frontend
-```
-
-## HTTPS Edge Proxy
-
-Production uses `connect-nanest.duckdns.org`. The frontend container listens
-only on `127.0.0.1:3000`; host Nginx owns public ports 80 and 443.
-
-On a new Ubuntu host, install Nginx and copy the HTTP bootstrap configuration:
-
-```bash
-sudo apt update
-sudo apt install -y nginx
+sudo apt update && sudo apt install -y nginx
 sudo cp nginx/connect-nanest.conf /etc/nginx/sites-available/connect-nanest
-sudo ln -s /etc/nginx/sites-available/connect-nanest \
-  /etc/nginx/sites-enabled/connect-nanest
+sudo ln -s /etc/nginx/sites-available/connect-nanest /etc/nginx/sites-enabled/connect-nanest
 sudo unlink /etc/nginx/sites-enabled/default
-sudo nginx -t
-sudo systemctl reload nginx
-```
+sudo nginx -t && sudo systemctl reload nginx
 
-After DNS points to the server and ports 80 and 443 are open, install Certbot
-and let it add the certificate paths and HTTP-to-HTTPS redirect:
-
-```bash
 sudo apt install -y certbot python3-certbot-nginx
 sudo certbot --nginx -d connect-nanest.duckdns.org
 sudo certbot renew --dry-run
 ```
 
-The repository file is only the bootstrap configuration. Do not copy it over
-an Nginx site that Certbot has already updated, because that would remove the
-active TLS directives. Certificates and private keys under `/etc/letsencrypt`
-must remain on the server and must never be committed.
+The repository file is the bootstrap configuration. On a host where Certbot has already edited the
+site, do not overwrite it; instead add the `map $http_upgrade` block and the `X-Forwarded-Host`,
+`X-Forwarded-Port`, `Upgrade` and `Connection` headers to the existing TLS server block by hand. The
+backend builds OAuth redirect URIs from the forwarded headers, so they must describe the public URL.
 
-Set these production environment values before recreating the services:
+### Manual production CD
 
-```text
-HTTP_PORT=127.0.0.1:3000
-CORS_ALLOWED_ORIGINS=https://connect-nanest.duckdns.org
-```
+Deployment is intentionally manual. Run the **Production CD** workflow only after the image
+workflows for `main` have finished.
 
-Verify the edge after deployment:
-
-```bash
-curl -I https://connect-nanest.duckdns.org
-sudo nginx -t
-sudo systemctl status nginx --no-pager
-```
-
-## Remaining Production Hardening
-
-- Store server secrets outside Git and rotate them regularly.
-- Configure MySQL backups and verify restore procedures.
-- Add monitoring and codify Docker log rotation.
-- Document versioned deployment and rollback procedures.
-
-## Manual Production CD
-
-Production deployment is intentionally manual. A successful merge to `main`
-does not immediately modify the VM. Run the `Production CD` workflow only
-after the application image workflows for `main` have completed.
-
-Create a dedicated key on the operator machine. Do not reuse a personal SSH
-private key:
-
-```bash
-ssh-keygen \
-  -t ed25519 \
-  -C "github-actions-connect-prod" \
-  -f ~/.ssh/connect_prod_actions \
-  -N ""
-
-ssh-copy-id \
-  -i ~/.ssh/connect_prod_actions.pub \
-  azureuser@connect-nanest.duckdns.org
-```
-
-Verify the host key before storing it in GitHub. On the VM, display the trusted
-ED25519 fingerprint:
-
-```bash
-sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-```
-
-On the operator machine, collect the same host key and compare its fingerprint
-with the VM output:
-
-```bash
-ssh-keyscan -t ed25519 connect-nanest.duckdns.org \
-  > ~/.ssh/connect_prod_known_hosts
-ssh-keygen -lf ~/.ssh/connect_prod_known_hosts
-```
-
-In the GitHub repository, create an environment named `production`. Restrict
-its deployment branch to `main` and configure these environment values:
+One-time setup: create a dedicated key (`ssh-keygen -t ed25519 -f ~/.ssh/connect_prod_actions -N ""`),
+install it on the VM with `ssh-copy-id`, and pin the host key after comparing fingerprints
+(`sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the VM vs.
+`ssh-keyscan -t ed25519 connect-nanest.duckdns.org | ssh-keygen -lf -` locally). In the GitHub
+environment `production` (deployment branch restricted to `main`) configure:
 
 | Type | Name | Value |
 | --- | --- | --- |
 | Secret | `PROD_SSH_PRIVATE_KEY` | Contents of `~/.ssh/connect_prod_actions` |
-| Secret | `PROD_SSH_KNOWN_HOSTS` | Contents of `~/.ssh/connect_prod_known_hosts` |
+| Secret | `PROD_SSH_KNOWN_HOSTS` | Verified known_hosts line |
 | Variable | `PROD_HOST` | `connect-nanest.duckdns.org` |
 | Variable | `PROD_SSH_USER` | `azureuser` |
 | Variable | `PROD_PATH` | `/opt/connect` |
 
-Never paste either secret into an issue, pull request, terminal screenshot, or
-tracked file. Add a required reviewer to the `production` environment when the
-repository plan supports deployment protection rules.
+To deploy: **Actions → Production CD → Run workflow** on `main`, type `deploy`. The workflow
+verifies branch and confirmation, connects with the pinned host key, fast-forwards `/opt/connect`
+to the selected commit, validates Compose, pulls images, ensures PostgreSQL and Redis are up
+(recreated only if their configuration changed), recreates backend then frontend waiting for health
+checks, and finally checks `https://connect-nanest.duckdns.org/health`.
 
-To deploy, open **Actions**, choose **Production CD**, select **Run workflow**
-on `main`, enter `deploy`, and confirm. The workflow:
+## Runbook: cut over from MySQL to PostgreSQL (one time)
 
-1. verifies the selected branch and explicit confirmation;
-2. connects using the dedicated key and pinned SSH host key;
-3. fast-forwards `/opt/connect` to `origin/main` and verifies it still
-   matches the commit selected by the workflow;
-4. validates Compose and pulls the `main` application images;
-5. recreates backend and frontend in order and waits for health checks; and
-6. verifies `https://connect-nanest.duckdns.org/health` from the runner.
+Production data before this release is a MySQL `users` table in the volume
+`connect-prod_mysql_data`. The new release does not use MySQL. Plan a short maintenance window:
+users are signed out because sessions move from JWTs to Redis.
 
-MySQL is not recreated by this workflow. The `.env.prod` file and MySQL volume
-remain on the VM.
-
-## First Flyway release on production
-
-Production already has a `users` table. The first Flyway release contains
-`V1__create_users.sql`; baseline the existing database at version 1 before
-running the production CD workflow with the new backend image. Do not execute V1
-against the populated database.
-
-1. Merge the backend Flyway PR and wait for the `main` image to be published.
-   Keep the existing backend container running.
-2. Confirm a recent MySQL backup and a tested restore. On the VM, in
-   `/opt/connect`, pull the new backend image without restarting the service:
+1. **Back up MySQL** with the previous release's backup service and confirm the dump exists locally
+   and in Azure Blob (`mysql-backups`).
+2. **Update the VM checkout and environment** (do not run CD yet):
 
    ```bash
-   docker compose --env-file .env.prod -f compose.prod.yaml pull backend
+   cd /opt/connect
+   git fetch origin && git checkout main && git pull --ff-only origin main
+   cp .env.prod .env.prod.mysql-backup
+   # Edit .env.prod to match .env.prod.example: add POSTGRES_*, REDIS_PASSWORD, PUBLIC_URL,
+   # SPRING_PROFILES_ACTIVE, GOOGLE_*; keep the MYSQL_* values for step 5, then remove them.
    ```
 
-3. Baseline only this one-off backend process, then stop it with Ctrl+C after
-   `Started BeApplication` appears:
+3. **Stop the old stack's application services** so no new users register in MySQL. Leave the old
+   `connect-prod-mysql-1` container running: it is the source for step 5. Never start a second MySQL
+   on the same volume while it runs.
 
    ```bash
-   docker compose --env-file .env.prod -f compose.prod.yaml run --rm --no-deps \
-     -e SPRING_FLYWAY_BASELINE_ON_MIGRATE=true \
-     -e SPRING_FLYWAY_BASELINE_VERSION=1 \
-     -e SPRING_JPA_HIBERNATE_DDL_AUTO=validate backend
+   docker stop connect-prod-frontend-1 connect-prod-backend-1
+   docker rm connect-prod-frontend-1 connect-prod-backend-1
    ```
 
-4. Confirm that Flyway recorded version `1`, type `BASELINE`, success `1`:
+4. **Start the new stack** and let the backend create the schema (Flyway V1):
 
    ```bash
-   docker compose --env-file .env.prod -f compose.prod.yaml exec -T mysql sh -lc \
-     'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE" -e "SELECT version, type, success FROM flyway_schema_history"'
+   docker compose --env-file .env.prod -f compose.prod.yaml pull
+   docker compose --env-file .env.prod -f compose.prod.yaml up -d --wait --wait-timeout 240 \
+     postgres redis backend
    ```
 
-If the one-off backend did not start or the history differs, do not run CD.
-After baseline succeeds, merge the deploy PR containing `ddl-auto=validate`,
-then run the manual Production CD workflow. Never permanently enable
-`baseline-on-migrate`; subsequent migrations run automatically from the new
-backend image.
+   The frontend stays down, so nobody can register before the data is copied. Compose warns about
+   the orphaned `mysql` container; that is expected. On a 1 GB host this step is the tightest on
+   memory, so confirm swap is active first.
 
-## MySQL Backups
+5. **Copy the users** from the still-running legacy MySQL container:
 
-The production VM creates a compressed logical dump each day. Backup files are
-written atomically with mode `600` under `/opt/connect/backups`; incomplete dumps
-are removed, and local files older than seven days are deleted. After a dump is
-verified, AzCopy uploads it to the private `mysql-backups` container in the
-`stconnectnanest2607` Azure Storage account.
+   ```bash
+   set -a; . ./.env.prod.mysql-backup; set +a
+   MYSQL_CONTAINER=connect-prod-mysql-1 \
+   POSTGRES_CONTAINER=connect-prod-postgres-1 \
+     scripts/migrate-mysql-users.sh
+   ```
 
-The VM uses its system-assigned Managed Identity, so no storage account key or
-SAS token is stored on disk. Before enabling the timer:
+   The script is idempotent and fails unless every legacy email exists in PostgreSQL. Passwords keep
+   working: legacy BCrypt hashes are stored with the `{bcrypt}` prefix. Legacy Google rows had no
+   working sign-in and are copied without a password; those users sign in with Google again.
 
-1. install AzCopy on the VM;
-2. enable the VM system-assigned Managed Identity;
-3. grant that identity `Storage Blob Data Contributor` on the
-   `mysql-backups` container; and
-4. configure an Azure lifecycle rule to delete base blobs matching
-   `mysql-backups/connectspace-` 30 days after their last modification.
+6. **Open the frontend and verify**:
 
-Confirm that the identity can list the private container:
+   ```bash
+   docker compose --env-file .env.prod -f compose.prod.yaml up -d --wait frontend
+   curl -fsS https://connect-nanest.duckdns.org/health
+   ```
 
-```bash
-AZCOPY_AUTO_LOGIN_TYPE=MSI azcopy list \
-  'https://stconnectnanest2607.blob.core.windows.net/mysql-backups'
-```
+   Sign in with an existing account and with Google.
 
-Install the systemd units after releasing this repository to production:
+7. **Clean up** once satisfied: `docker rm -f connect-prod-mysql-1`, remove the `MYSQL_*` variables,
+   switch backups to PostgreSQL (next section). Keep the `connect-prod_mysql_data` volume and the
+   MySQL dumps for at least 30 days before deleting them (`docker volume rm connect-prod_mysql_data`).
+
+**Rollback** (before step 7): `docker compose -f compose.prod.yaml down` (keeps volumes), restore the
+previous `.env.prod` and `compose.prod.yaml` from git history, and start the previous release; the
+MySQL volume was never modified.
+
+## PostgreSQL backups
+
+A systemd timer runs `scripts/backup-postgres.sh` daily around 02:30 UTC. It writes a custom-format
+`pg_dump` atomically (mode 600) under `/opt/connect/backups`, verifies it with `pg_restore --list`,
+uploads it with AzCopy using the VM's managed identity (no keys on disk) to the private
+`postgres-backups` container of the `stconnectnanest2607` storage account, and deletes local copies
+older than seven days.
+
+One-time Azure setup: install AzCopy on the VM, enable the VM's system-assigned managed identity,
+create the `postgres-backups` container, grant the identity *Storage Blob Data Contributor* on it,
+and add a lifecycle rule deleting `postgres-backups/connect-` blobs 30 days after modification.
 
 ```bash
 cd /opt/connect
-git pull --ff-only origin main
-sudo install -m 644 systemd/connect-backup.service \
-  /etc/systemd/system/connect-backup.service
-sudo install -m 644 systemd/connect-backup.timer \
-  /etc/systemd/system/connect-backup.timer
+sudo install -m 644 systemd/connect-backup.service /etc/systemd/system/connect-backup.service
+sudo install -m 644 systemd/connect-backup.timer /etc/systemd/system/connect-backup.timer
 sudo systemctl daemon-reload
 sudo systemctl enable --now connect-backup.timer
-```
-
-Run and inspect the first automated backup immediately:
-
-```bash
 sudo systemctl start connect-backup.service
-sudo systemctl status connect-backup.service --no-pager
-sudo systemctl list-timers connect-backup.timer --no-pager
 journalctl -u connect-backup.service -n 50 --no-pager
-ls -lh /opt/connect/backups
-AZCOPY_AUTO_LOGIN_TYPE=MSI azcopy list \
-  'https://stconnectnanest2607.blob.core.windows.net/mysql-backups'
 ```
 
-The timer runs around `02:30 UTC` each day with a randomized delay of up to 15
-minutes. `Persistent=true` runs a missed backup after the VM starts again.
+### Restore drill
 
-Periodically verify restoration into a disposable database. Never restore a dump
-directly over the production database as a test:
+Restore into a disposable database, never over production:
 
 ```bash
 cd /opt/connect
-backup="$(find backups -name 'connectspace-*.sql.gz' -type f | sort | tail -1)"
-test -n "$backup"
-gzip -t "$backup"
-
-docker compose --env-file .env.prod -f compose.prod.yaml exec -T mysql \
-  sh -lc 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "
-    DROP DATABASE IF EXISTS connectspace_restore_check;
-    CREATE DATABASE connectspace_restore_check;
-  "'
-
-gzip -cd "$backup" | docker compose \
-  --env-file .env.prod \
-  -f compose.prod.yaml \
-  exec -T mysql \
-  sh -lc 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot connectspace_restore_check'
-
-docker compose --env-file .env.prod -f compose.prod.yaml exec -T mysql \
-  sh -lc 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "
-    USE connectspace_restore_check;
-    SHOW TABLES;
-  "'
-
-docker compose --env-file .env.prod -f compose.prod.yaml exec -T mysql \
-  sh -lc 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "
-    DROP DATABASE connectspace_restore_check;
-  "'
+backup="$(ls -1 backups/connect-*.dump | tail -1)"
+compose=(docker compose --env-file .env.prod -f compose.prod.yaml)
+"${compose[@]}" exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" connect_restore_check'
+"${compose[@]}" exec -T postgres sh -c \
+  'pg_restore --no-owner -U "$POSTGRES_USER" -d connect_restore_check' < "$backup"
+"${compose[@]}" exec -T postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d connect_restore_check -c "SELECT count(*) FROM users"'
+"${compose[@]}" exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" connect_restore_check'
 ```
 
-The local copy supports quick recovery, while the Azure Blob copy remains
-available if the VM or its disk is lost. Azure encrypts the private container at
-rest, and AzCopy sends the dump over TLS. Periodically test restoration from a
-downloaded Blob copy as well as from the local copy.
+Periodically repeat the drill with a copy downloaded from Azure Blob as well.
+
+## Troubleshooting
+
+- **Container unhealthy**: `docker compose logs --tail 200 <service>` and
+  `docker inspect --format '{{json .State.Health}}' <container>`.
+- **OOM kills** (`dmesg | grep -i kill`, `docker inspect <container> --format '{{.State.OOMKilled}}'`):
+  confirm swap is active (`swapon --show`) before raising limits.
+- **Google sign-in redirects to http:// or the wrong host**: the host Nginx is not sending
+  `X-Forwarded-Proto`/`X-Forwarded-Host`.
+- **Everyone signed out after a restart**: Redis lost its data; check the `redis_data` volume and AOF.
