@@ -88,6 +88,10 @@ services:
       DB_POOL_SIZE: "8"
       REDIS_HOST: redis
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Lite event streaming: outbox relay -> in-process consumers -> Redis fan-out (no Kafka on a 1 GB VM).
+      # Kafka auto-configuration is excluded so no Kafka client beans are created at all.
+      STREAM_TRANSPORT: redis
+      SPRING_AUTOCONFIGURE_EXCLUDE: org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration
       FRONTEND_URL: ${PUBLIC_URL:?PUBLIC_URL is required}
       COOKIE_SECURE: "true"
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
