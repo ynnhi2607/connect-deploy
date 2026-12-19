@@ -100,6 +100,11 @@ services:
       TURN_URLS: turn:${TURN_HOST:?TURN_HOST is required}:3478?transport=udp,turn:${TURN_HOST}:3478?transport=tcp
       TURN_SECRET: ${TURN_SECRET:?TURN_SECRET is required}
       STUN_URLS: stun:${TURN_HOST}:3478
+      # Voice channels through LiveKit (LiveKit Cloud or a separate host; it does not fit on this VM).
+      # Optional: left empty, voice channels answer "voice_unavailable" and everything else works.
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy

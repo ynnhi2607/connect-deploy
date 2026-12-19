@@ -135,6 +135,20 @@ Check it from a browser at <https://webrtc.github.io/samples/src/content/peercon
 with a credential from `GET /api/v1/calls/ice-servers` (signed in): a `relay` candidate means TURN
 works. coturn refuses to relay into private ranges (VNet, Docker, loopback).
 
+### Voice channels: LiveKit Cloud (optional)
+
+Voice channels need a LiveKit SFU, which does not fit next to the stack on a 1 GB VM, so production
+uses LiveKit Cloud. Media goes from browsers straight to LiveKit; the backend only signs short-lived
+join tokens with the API secret and calls LiveKit's room service to remove people who lose access.
+
+1. Create a project at <https://cloud.livekit.io>. Under *Settings > Keys* create an API key.
+2. In `.env.prod` set `LIVEKIT_URL` (the project URL, `wss://<project>.livekit.cloud`),
+   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`. Never commit them.
+3. `docker compose --env-file .env.prod -f compose.prod.yaml up -d backend`
+
+Nothing to open on the VM: browsers connect to LiveKit Cloud directly. The frontend's CSP allows
+`https://*.livekit.cloud` and `wss:`. Leave the variables empty to disable voice channels.
+
 ### HTTPS edge proxy
 
 The frontend container listens only on `127.0.0.1:3000`; host Nginx owns ports 80 and 443.
