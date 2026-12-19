@@ -2,7 +2,7 @@ name: connect-prod
 
 # Production on a single 1 GB VM. Memory budget (hard limits), with a swap file on the host as
 # a safety net:
-#   postgres 256m · redis 64m · backend 512m · frontend 48m  = 880m
+#   postgres 256m · redis 64m · backend 512m · frontend 48m · coturn 48m = 928m
 # Host Nginx terminates TLS and proxies to the frontend container on 127.0.0.1:3000.
 
 services:
@@ -96,6 +96,10 @@ services:
       COOKIE_SECURE: "true"
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # 1:1 calls: TURN through the coturn service below (credentials derived from the shared secret).
+      TURN_URLS: turn:${TURN_HOST:?TURN_HOST is required}:3478?transport=udp,turn:${TURN_HOST}:3478?transport=tcp
+      TURN_SECRET: ${TURN_SECRET:?TURN_SECRET is required}
+      STUN_URLS: stun:${TURN_HOST}:3478
     depends_on:
       postgres:
         condition: service_healthy
@@ -115,6 +119,47 @@ services:
     networks:
       - application
       - database
+
+  # TURN/STUN relay for 1:1 WebRTC calls between peers that cannot reach each other directly.
+  # Host networking: TURN allocates a UDP port per relayed stream, and publishing a port range through
+  # Docker's proxy is slow and memory hungry. Open in the Azure NSG: 3478/udp+tcp, 49160-49200/udp.
+  coturn:
+    image: coturn/coturn:4.7.0-alpine
+    restart: unless-stopped
+    mem_limit: 48m
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --fingerprint
+      # TURN REST credentials: the backend signs <expiry>:<userId> with this secret.
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:?TURN_SECRET is required}
+      - --realm=${TURN_HOST:?TURN_HOST is required}
+      - --external-ip=${TURN_EXTERNAL_IP:?TURN_EXTERNAL_IP is required}
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --stale-nonce=600
+      - --user-quota=12
+      - --total-quota=60
+      # Never relay into private networks (Azure VNet, Docker bridges, loopback): blocks SSRF via TURN.
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
   frontend:
     image: "${FRONTEND_IMAGE:?FRONTEND_IMAGE is required}:${FRONTEND_TAG:?FRONTEND_TAG is required}"
