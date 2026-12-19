@@ -119,6 +119,22 @@ In Google Cloud Console create an OAuth client (type *Web application*) with the
 `GOOGLE_CLIENT_SECRET` in `.env.prod` on the VM. Keep `SPRING_PROFILES_ACTIVE=prod,google`.
 While the consent screen is in *Testing* mode only listed test users can sign in.
 
+### Calls: coturn (TURN/STUN)
+
+One-to-one calls are peer-to-peer WebRTC; peers behind strict NATs relay media through coturn on the
+VM. The backend hands each user short-lived TURN credentials derived from `TURN_SECRET` (coturn
+`use-auth-secret`), so no long-lived TURN password ever reaches a browser.
+
+1. In `.env.prod` set `TURN_SECRET` (`openssl rand -hex 32`), `TURN_HOST` (the public host name) and
+   `TURN_EXTERNAL_IP` (the VM's public IP).
+2. Azure network security group, inbound: `3478/udp`, `3478/tcp` and `49160-49200/udp` from any source.
+   If `ufw` is enabled on the host, allow the same ports there.
+3. `docker compose --env-file .env.prod -f compose.prod.yaml up -d coturn backend`
+
+Check it from a browser at <https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/>
+with a credential from `GET /api/v1/calls/ice-servers` (signed in): a `relay` candidate means TURN
+works. coturn refuses to relay into private ranges (VNet, Docker, loopback).
+
 ### HTTPS edge proxy
 
 The frontend container listens only on `127.0.0.1:3000`; host Nginx owns ports 80 and 443.

@@ -30,6 +30,9 @@ jobs:
       POSTGRES_PASSWORD: ci-only-postgres-password
       REDIS_PASSWORD: ci-only-redis-password
       PUBLIC_URL: http://localhost:3002
+      TURN_SECRET: ci-only-turn-secret
+      TURN_HOST: localhost
+      TURN_EXTERNAL_IP: 127.0.0.1
 
       BACKEND_IMAGE: ghcr.io/ynnhi2607/connect-be
       BACKEND_TAG: develop
