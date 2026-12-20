@@ -1,5 +1,5 @@
 [Unit]
-Description=Run the Connect MySQL backup daily
+Description=Run the Connect PostgreSQL backup daily
 
 [Timer]
 OnCalendar=*-*-* 02:30:00 UTC

@@ -30,6 +30,9 @@ compose=(
 "${compose[@]}" config --quiet
 "${compose[@]}" pull backend frontend
 
+# Stateful services are only (re)created when their configuration changed; data stays in volumes.
+"${compose[@]}" up -d --wait --wait-timeout 120 postgres redis
+
 "${compose[@]}" up -d --no-deps --force-recreate \
   --wait --wait-timeout 240 backend
 

@@ -25,13 +25,14 @@ jobs:
     timeout-minutes: 10
 
     env:
-      MYSQL_DATABASE: connectspace
-      MYSQL_USER: connect
-      MYSQL_PASSWORD: ci-only-mysql-password
-      MYSQL_ROOT_PASSWORD: ci-only-root-password
-      JWT_SECRET: ci-only-jwt-secret-with-at-least-32-characters
-      JWT_TTL_HOURS: "24"
-      CORS_ALLOWED_ORIGINS: http://localhost:3002
+      POSTGRES_DB: connect
+      POSTGRES_USER: connect
+      POSTGRES_PASSWORD: ci-only-postgres-password
+      REDIS_PASSWORD: ci-only-redis-password
+      PUBLIC_URL: http://localhost:3002
+      TURN_SECRET: ci-only-turn-secret
+      TURN_HOST: localhost
+      TURN_EXTERNAL_IP: 127.0.0.1
 
       BACKEND_IMAGE: ghcr.io/ynnhi2607/connect-be
       BACKEND_TAG: develop
@@ -62,12 +63,12 @@ jobs:
 
       - name: Validate deployment scripts
         run: |
-          bash -n scripts/deploy-production.sh
-          bash -n scripts/backup-mysql.sh
-          bash -n scripts/test-deploy-production.sh
-          bash -n scripts/test-backup-mysql.sh
+          for script in scripts/*.sh; do bash -n "$script"; done
           scripts/test-deploy-production.sh
-          scripts/test-backup-mysql.sh
+          scripts/test-backup-postgres.sh
+
+      - name: Test legacy MySQL to PostgreSQL user migration
+        run: scripts/test-migrate-mysql-users.sh
 
       - name: Validate local Compose
         run: docker compose -f compose.yaml config --quiet
