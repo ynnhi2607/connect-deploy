@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Integration test for migrate-mysql-users.sh against real MySQL 8.4 and PostgreSQL 18 containers.
-# The target schema mirrors the backend's Flyway V1 migration.
+# The target schema mirrors the backend's users table after its Flyway migrations (V1 + V6 username).
 
 set -Eeuo pipefail
 
@@ -49,8 +49,10 @@ docker exec -i "$postgres_container" psql -v ON_ERROR_STOP=1 -q -U connect -d co
 CREATE TABLE users (
     id uuid PRIMARY KEY, email varchar(254) NOT NULL, display_name varchar(80) NOT NULL,
     password_hash varchar(255), created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(), username varchar(32) NOT NULL,
     CONSTRAINT users_email_key UNIQUE (email),
+    CONSTRAINT users_username_key UNIQUE (username),
+    CONSTRAINT users_username_format CHECK (username ~ '^[a-z0-9_.]{2,32}$'),
     CONSTRAINT users_email_normalized CHECK (email = lower(btrim(email)) AND email <> ''),
     CONSTRAINT users_display_name_not_blank CHECK (btrim(display_name) <> ''));
 SQL
@@ -77,5 +79,10 @@ test "$(query "SELECT display_name = E'Tab\\tName' FROM users WHERE email = 'tab
 test "$(query "SELECT display_name FROM users WHERE email = 'google@example.com'")" = "Nguyễn Văn A"
 test "$(query "SELECT password_hash IS NULL FROM users WHERE email = 'google@example.com'")" = "t"
 test "$(query "SELECT to_regclass('legacy_users_import') IS NULL")" = "t"
+# Usernames follow the backend's V6 rule: slug of the display name (or "user") + "_" + 12 hex chars.
+test "$(query "SELECT username ~ '^alice_[0-9a-f]{12}$' FROM users WHERE email = 'alice@example.com'")" = "t"
+test "$(query "SELECT username ~ '^tabname_[0-9a-f]{12}$' FROM users WHERE email = 'tab@example.com'")" = "t"
+test "$(query "SELECT username ~ '^[a-z0-9_.]{2,19}_[0-9a-f]{12}$' FROM users WHERE email = 'google@example.com'")" = "t"
+test "$(query "SELECT count(DISTINCT username) FROM users")" = "3"
 
 echo "migrate-mysql-users tests passed"

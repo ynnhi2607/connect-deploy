@@ -33,6 +33,9 @@ compose=(
 # Stateful services are only (re)created when their configuration changed; data stays in volumes.
 "${compose[@]}" up -d --wait --wait-timeout 120 postgres redis
 
+# TURN relay for 1:1 calls: stateless, (re)created only when its configuration changed.
+"${compose[@]}" up -d --wait --wait-timeout 60 coturn
+
 "${compose[@]}" up -d --no-deps --force-recreate \
   --wait --wait-timeout 240 backend
 
