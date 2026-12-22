@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-off copy of users from the legacy MySQL schema into the PostgreSQL schema created by the
-# backend's Flyway V1. Idempotent: re-running skips emails that already exist.
+# backend's Flyway migrations (users as of V6: with a unique username). Idempotent: re-running skips
+# emails that already exist.
 #
 # Required environment:
 #   MYSQL_CONTAINER      running MySQL container holding the legacy `users` table
@@ -51,19 +52,32 @@ psql_exec -c "CREATE UNLOGGED TABLE IF NOT EXISTS legacy_users_import (
 psql_exec -c "\\copy legacy_users_import FROM pstdin" < "$work_dir/users.tsv"
 
 inserted="$(psql_exec -t -A <<'SQL'
-WITH inserted AS (
-  INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at)
-  SELECT uuidv7(),
-         lower(btrim(email)),
-         COALESCE(NULLIF(btrim(left(name, 80)), ''), split_part(lower(btrim(email)), '@', 1)),
+WITH prepared AS (
+  SELECT uuidv7() AS id,
+         lower(btrim(email)) AS email,
+         COALESCE(NULLIF(btrim(left(name, 80)), ''), split_part(lower(btrim(email)), '@', 1)) AS display_name,
          CASE
            WHEN password_hash IS NULL THEN NULL
            WHEN password_hash LIKE '{%' THEN password_hash
            ELSE '{bcrypt}' || password_hash
-         END,
-         created_at AT TIME ZONE 'UTC',
-         now()
+         END AS password_hash,
+         created_at AT TIME ZONE 'UTC' AS created_at
   FROM legacy_users_import
+), inserted AS (
+  -- username: same rule as the backend's V6 backfill (slug of the display name + random tail of the
+  -- UUIDv7 id); users can change it in Settings.
+  INSERT INTO users (id, email, username, display_name, password_hash, created_at, updated_at)
+  SELECT id,
+         email,
+         left(CASE WHEN length(regexp_replace(lower(display_name), '[^a-z0-9_.]', '', 'g')) >= 2
+                   THEN regexp_replace(lower(display_name), '[^a-z0-9_.]', '', 'g')
+                   ELSE 'user' END, 19)
+           || '_' || right(replace(id::text, '-', ''), 12),
+         display_name,
+         password_hash,
+         created_at,
+         now()
+  FROM prepared
   ON CONFLICT (email) DO NOTHING
   RETURNING 1
 )
