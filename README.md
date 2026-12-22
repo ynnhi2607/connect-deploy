@@ -222,12 +222,12 @@ users are signed out because sessions move from JWTs to Redis.
    docker rm connect-prod-frontend-1 connect-prod-backend-1
    ```
 
-4. **Start the new stack** and let the backend create the schema (Flyway V1):
+4. **Start the new stack** and let the backend create the schema (all Flyway migrations, V1 onwards):
 
    ```bash
    docker compose --env-file .env.prod -f compose.prod.yaml pull
    docker compose --env-file .env.prod -f compose.prod.yaml up -d --wait --wait-timeout 240 \
-     postgres redis backend
+     postgres redis coturn backend
    ```
 
    The frontend stays down, so nobody can register before the data is copied. Compose warns about
@@ -243,7 +243,8 @@ users are signed out because sessions move from JWTs to Redis.
      scripts/migrate-mysql-users.sh
    ```
 
-   The script is idempotent and fails unless every legacy email exists in PostgreSQL. Passwords keep
+   The script is idempotent and fails unless every legacy email exists in PostgreSQL. Each user gets
+   a generated username (slug of the name + random suffix, changeable in Settings). Passwords keep
    working: legacy BCrypt hashes are stored with the `{bcrypt}` prefix. Legacy Google rows had no
    working sign-in and are copied without a password; those users sign in with Google again.
 
