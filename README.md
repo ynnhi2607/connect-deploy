@@ -1,6 +1,14 @@
 # Connect Deploy
 
-Docker Compose configuration, production scripts and runbooks for Connect.
+Docker Compose configuration, production scripts and runbooks for Connect, a real-time community chat.
+The project overview and architecture are in the [backend README](https://github.com/ynnhi2607/connect-be).
+
+[Live demo](https://connect-nanest.duckdns.org) ·
+[Backend](https://github.com/ynnhi2607/connect-be) ·
+[Frontend](https://github.com/ynnhi2607/connect)
+
+Production runs on a single Azure VM (PostgreSQL, Redis, the API, the web client and a TURN server);
+voice rooms use LiveKit Cloud. Releases go through a manual GitHub Actions workflow.
 
 ## Architecture
 
