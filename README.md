@@ -1,12 +1,14 @@
 # Connect Deploy
 
-Docker Compose configuration, production scripts and runbooks for Connect, a Discord-style chat running at
-**[connect-nanest.duckdns.org](https://connect-nanest.duckdns.org)**. Project overview and architecture:
-**[backend README](https://github.com/ynnhi2607/connect-be#connect)**.
+Docker Compose configuration, production scripts and runbooks for Connect, a real-time community chat.
+The project overview and architecture are in the [backend README](https://github.com/ynnhi2607/connect-be).
 
-Everything runs on one 1 GB Azure VM: PostgreSQL, Redis, the API, the frontend and a TURN server, with
-voice rooms on LiveKit Cloud. Releases are manual and gated (GitHub Actions, type `deploy` to confirm),
-and every risky step has a script with its own test and a written runbook.
+[Live demo](https://connect-nanest.duckdns.org) ·
+[Backend](https://github.com/ynnhi2607/connect-be) ·
+[Frontend](https://github.com/ynnhi2607/connect)
+
+Production runs on a single Azure VM (PostgreSQL, Redis, the API, the web client and a TURN server);
+voice rooms use LiveKit Cloud. Releases go through a manual GitHub Actions workflow.
 
 ## Architecture
 
