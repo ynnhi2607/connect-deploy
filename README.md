@@ -1,5 +1,8 @@
 # Connect Deploy
 
+[![Deploy Config CI](https://github.com/ynnhi2607/connect-deploy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ynnhi2607/connect-deploy/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Docker Compose configuration, production scripts and runbooks for Connect, a real-time community chat.
 The project overview and architecture are in the [backend README](https://github.com/ynnhi2607/connect-be).
 
@@ -322,3 +325,7 @@ Periodically repeat the drill with a copy downloaded from Azure Blob as well.
 - **Google sign-in redirects to http:// or the wrong host**: the host Nginx is not sending
   `X-Forwarded-Proto`/`X-Forwarded-Host`.
 - **Everyone signed out after a restart**: Redis lost its data; check the `redis_data` volume and AOF.
+
+## License
+
+[MIT](LICENSE)
