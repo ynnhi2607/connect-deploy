@@ -41,3 +41,37 @@ profiling the backend's send and fan-out path (outbox relay, per-socket serialis
 database.
 
 The production VM is a burstable single-vCPU size, so sustained capacity there is at most these numbers.
+
+## Profiling and the first optimisation
+
+A Java Flight Recorder profile of the 50-person run (`-XX:StartFlightRecording=settings=profile`,
+sign-up time excluded) showed where the CPU went:
+
+- **Sending a message** (about 20% of CPU) spent more than half of its time not storing the message but
+  rebuilding the reply: reading the author's name twice through JPA and querying reactions of a message
+  that had just been created.
+- **The outbox relay** (about 11%) wrote a consumer-inbox row for every event in the mentions consumer,
+  even though almost no message mentions anyone, and looked up the server of the channel for every event.
+- **Per-request overhead**: the security filter chain was wrapped in Micrometer observations although
+  nothing exports metrics or traces.
+
+Changes ([connect-be](https://github.com/ynnhi2607/connect-be)): the view of a new message is built in
+memory from what the transaction already knows; the mentions consumer only records its inbox row when a
+message mentions someone; the channel-to-server lookup is cached (it never changes); security filter
+observations are off until an exporter exists.
+
+Same machine and limits, 50 people (25 messages/s, 250 deliveries/s), two runs of each build:
+
+| | Before | After |
+|---|---|---|
+| Backend CPU | 86-88% | 67-75% |
+| Send p50 / p95 | 73-82 ms / 1.7-2.0 s | 24-27 ms / 0.6-0.7 s |
+| Delivery p50 | 5.4-11.4 s | 28-30 ms |
+| Delivery p95 | 25-26 s | 11 s |
+| Delivered | 100% | 100% |
+
+At this load the old build was already saturated (live delivery seconds behind); the new one keeps
+delivery real time with CPU to spare. At 60 people both still accept every message, but the old build's
+fan-out falls a minute behind (and once stopped delivering), while the new one stays within seconds.
+The p95 tail comes mostly from the first seconds of each run (JIT warm-up). Remaining per-request cost
+is dominated by session loading and the security filter chain, the next thing to look at.
