@@ -12,6 +12,7 @@ The project overview and architecture are in the [backend README](https://github
 
 Production runs on a single Azure VM (PostgreSQL, Redis, the API, the web client and a TURN server);
 voice rooms use LiveKit Cloud. Releases go through a manual GitHub Actions workflow.
+Capacity under load (k6, production-sized limits) is measured in [loadtest/](loadtest/README.md).
 
 ## Architecture
 
