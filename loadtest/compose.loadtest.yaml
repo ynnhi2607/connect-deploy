@@ -1,0 +1,21 @@
+# Overlay on compose.yaml that gives each service the same memory budget as production
+# (compose.prod.yaml) and roughly the CPU of the production VM, so local numbers are meaningful.
+# Rate limits are off: the test measures capacity, not the per-user abuse limits.
+services:
+  postgres:
+    mem_limit: 256m
+    cpus: 0.5
+  redis:
+    mem_limit: 64m
+    cpus: 0.25
+  backend:
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -Xms64m -Xmx256m -Xss256k -XX:MaxMetaspaceSize=160m
+      STREAM_TRANSPORT: redis
+      RATE_LIMIT_ENABLED: "false"
+  frontend:
+    mem_limit: 48m
+    cpus: 0.25
